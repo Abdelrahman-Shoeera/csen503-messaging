@@ -1,1 +1,15 @@
 /* Mobile-first styles. Owner: Aly Hassouna */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }  /* make "hidden" win over display: flex */
+body { font-family: sans-serif; margin: 0; padding: 12px; max-width: 600px; margin: auto; }
+input { padding: 10px; font-size: 16px; width: 100%; }  /* 16px stops iPhone zooming in */
+button { padding: 10px 14px; font-size: 16px; }
+#login { display: flex; flex-direction: column; gap: 10px; margin-top: 30vh; }
+header { display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 8px; }
+#newChatRow, #sendForm { display: flex; gap: 6px; }
+#chatList { list-style: none; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+#chatList li { padding: 6px 12px; border: 1px solid #aaa; border-radius: 16px; cursor: pointer; }
+#chatList li.active { background: #2b6cb0; color: white; }
+#messages { height: 50vh; overflow-y: auto; border: 1px solid #ddd; padding: 8px; margin-bottom: 8px; }
+.msg { margin: 4px 0; padding: 6px 10px; border-radius: 10px; max-width: 80%; background: #eee; }
+.msg.mine { margin-left: auto; background: #c6f6d5; }
