@@ -7,6 +7,7 @@ Owner: Abdelrahman Shoeera
 Owner: Abdelrahman Shoeera
 """
 from fastapi import WebSocket
+from server.metrics import metrics
 
 
 class ConnectionManager:
@@ -18,6 +19,7 @@ class ConnectionManager:
         """Accept the socket and remember it under the username."""
         await ws.accept()
         self.active[user] = ws
+        metrics.record_connect()
         print(f"[+] {user} connected ({len(self.active)} online)")
 
     def disconnect(self, user: str):
@@ -32,6 +34,7 @@ class ConnectionManager:
             return False
         try:
             await ws.send_text(data)
+            metrics.record_out(len(data.encode()))
             return True
         except Exception:
             # Their socket died without us noticing: drop only them.
