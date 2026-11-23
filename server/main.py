@@ -30,7 +30,9 @@ async def ws_json(ws: WebSocket, user: str):
             msg["from"] = user                    # trust the socket, not the client
             await manager.send_to(to, json.dumps(msg))
     except WebSocketDisconnect:
-        manager.disconnect(user)
+        pass                                      # phone left normally
+    finally:
+        manager.disconnect(user, ws)              # always runs, even after an unexpected error
 
 @app.get("/metrics")
 def get_metrics():
