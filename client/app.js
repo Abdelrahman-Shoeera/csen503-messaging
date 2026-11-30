@@ -12,6 +12,8 @@ const MAX_BACKOFF_MS = 10000;
 
 let ws = null;
 let me = "";
+let protoName = "json";
+let PROTO = JsonProtocol;
 let current = null;            // chat key we're looking at, e.g. "dm:ali:seif"
 let backoff = 1000;            // reconnect delay, doubles each failure
 let reconnectTimer = null;
@@ -61,15 +63,20 @@ function setStatus(text) { $("status").textContent = text; }
 $("joinBtn").onclick = () => {
   me = $("username").value.trim();
   if (!me) return;
-  try { sessionStorage.setItem("chat:me", me); } catch (e) {}   // per tab, survives reload
+  protoName = $("protoSelect").value;
+  try {
+    sessionStorage.setItem("chat:me", me);
+    sessionStorage.setItem("chat:proto", protoName);
+  } catch (e) {}
   start();
 };
 
 function start() {
+  PROTO = protoName === "bin" ? BinaryProtocol : JsonProtocol;
   load();
   $("login").hidden = true;
   $("app").hidden = false;
-  $("me").textContent = me;
+  $("me").textContent = `${me} (${protoName === "bin" ? "Binary" : "JSON"})`;
   renderChatList();
   connect();
 }
@@ -77,7 +84,11 @@ function start() {
 // Auto-join after a page reload
 try {
   const saved = sessionStorage.getItem("chat:me");
-  if (saved) { me = saved; start(); }
+    if (saved) {
+    me = saved;
+    protoName = sessionStorage.getItem("chat:proto") || "json";
+    start();
+  }
 } catch (e) {}
 
 // ---------- Connection + reconnect ----------
@@ -86,7 +97,8 @@ function connect() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
   setStatus("connecting...");
-  ws = new WebSocket(`ws://${location.host}/ws/json?user=${encodeURIComponent(me)}`);
+  ws = new WebSocket(`ws://${location.host}/ws/${protoName}?user=${encodeURIComponent(me)}`);
+  ws.binaryType = "arraybuffer";
 
   ws.onopen = () => {
     setStatus("online");
@@ -104,7 +116,7 @@ function connect() {
 
   ws.onmessage = (event) => {
     let msg;
-    try { msg = JsonProtocol.decode(event.data); } catch (e) { return; }
+    try { msg = PROTO.decode(event.data); } catch (e) { return; }
     if (msg.type === "ack") onAck(msg);
     else if (msg.type === "deliver") onDeliver(msg);
     else if (msg.type === "sync_resp") onSyncResp(msg);
@@ -119,7 +131,7 @@ window.addEventListener("online", () => { if (me) connect(); });
 
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JsonProtocol.encode(obj));
+    ws.send(PROTO.encode(obj));
     return true;
   }
   return false;
