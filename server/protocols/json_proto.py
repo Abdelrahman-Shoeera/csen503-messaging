@@ -8,6 +8,8 @@ from server.protocols.base import Protocol, ProtocolError
 
 
 class JsonProtocol(Protocol):
+    binary = False
+
     def encode(self, msg: dict) -> str:
         return json.dumps(msg)
 
