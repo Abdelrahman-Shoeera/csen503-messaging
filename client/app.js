@@ -1,92 +1,256 @@
 // Chat page logic. Owner: Aly Hassouna
+//
+// Reliability rules (Step 6):
+//  - every message gets a unique msg_id made on the phone
+//  - a message stays in `pending` until the server ACKs it; unACKed messages are resent
+//  - `seen` msg_ids are never shown twice
+//  - `lastSeq[chat]` = the last message number we have in that chat; on (re)connect we
+//    send it to the server ("sync") and get everything we missed
+
+const RESEND_AFTER_MS = 3000;
+const MAX_BACKOFF_MS = 10000;
+
 let ws = null;
 let me = "";
-let current = null;
-const chats = Object.create(null);
+let current = null;            // chat key we're looking at, e.g. "dm:ali:seif"
+let backoff = 1000;            // reconnect delay, doubles each failure
+let reconnectTimer = null;
+
+// ---------- Saved state (survives page reloads) ----------
+let state = { chats: {}, lastSeq: {}, pending: {} };
+//   chats:   chat key -> list of messages
+//   lastSeq: chat key -> last seq number received in order
+//   pending: msg_id -> message waiting for an ACK
+
+function save() {
+  try { localStorage.setItem("chat:" + me, JSON.stringify(state)); } catch (e) {}
+}
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("chat:" + me));
+    if (saved) state = saved;
+  } catch (e) {}
+}
 
 const $ = (id) => document.getElementById(id);
 
-// Join
+// ---------- Helpers ----------
+function uuid() {
+  // crypto.randomUUID() only works on https, so build one from random bytes
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+function dmKey(a, b) {
+  // Must match db.dm_key() on the server
+  const [x, y] = [a, b].sort();
+  return `dm:${x}:${y}`;
+}
+
+function otherPerson(chatKey) {
+  const [, a, b] = chatKey.split(":");
+  return a === me ? b : a;
+}
+
+function setStatus(text) { $("status").textContent = text; }
+
+// ---------- Join ----------
 $("joinBtn").onclick = () => {
   me = $("username").value.trim();
   if (!me) return;
+  try { sessionStorage.setItem("chat:me", me); } catch (e) {}   // per tab, survives reload
+  start();
+};
 
+function start() {
+  load();
   $("login").hidden = true;
   $("app").hidden = false;
   $("me").textContent = me;
+  renderChatList();
   connect();
-};
+}
 
+// Auto-join after a page reload
+try {
+  const saved = sessionStorage.getItem("chat:me");
+  if (saved) { me = saved; start(); }
+} catch (e) {}
+
+// ---------- Connection + reconnect ----------
 function connect() {
+  clearTimeout(reconnectTimer);
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+  setStatus("connecting...");
   ws = new WebSocket(`ws://${location.host}/ws/json?user=${encodeURIComponent(me)}`);
-  ws.onopen = () => setStatus("online");
-  ws.onclose = () => setStatus("offline");
+
+  ws.onopen = () => {
+    setStatus("online");
+    backoff = 1000;
+    // 1) catch up on everything we missed, 2) resend anything not ACKed
+    send({ type: "sync", last_seqs: state.lastSeq });
+    for (const m of Object.values(state.pending)) send(wireMsg(m));
+  };
+
+  ws.onclose = () => {
+    setStatus("offline - reconnecting...");
+    reconnectTimer = setTimeout(connect, backoff);
+    backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);   // 1s, 2s, 4s, 8s, 10s, 10s...
+  };
+
   ws.onmessage = (event) => {
-    const msg = JsonProtocol.decode(event.data);
-    addMessage(msg.from, msg);
+    let msg;
+    try { msg = JsonProtocol.decode(event.data); } catch (e) { return; }
+    if (msg.type === "ack") onAck(msg);
+    else if (msg.type === "deliver") onDeliver(msg);
+    else if (msg.type === "sync_resp") onSyncResp(msg);
   };
 }
 
-function setStatus(text) {
-  $("status").textContent = text;
+// Phones kill sockets in background tabs: reconnect as soon as we're visible / online again
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && me) connect();
+});
+window.addEventListener("online", () => { if (me) connect(); });
+
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JsonProtocol.encode(obj));
+    return true;
+  }
+  return false;
 }
 
-// Chats
-$("newChatBtn").onclick = () => {
-  const name = $("newChat").value.trim();
-  if (!name || name === me) return;
+// Every few seconds, resend messages that still have no ACK
+setInterval(() => {
+  const now = Date.now();
+  for (const m of Object.values(state.pending)) {
+    if (now - m.sentAt > RESEND_AFTER_MS && send(wireMsg(m))) m.sentAt = now;
+  }
+}, 1000);
 
-  if (!chats[name]) chats[name] = [];
-  $("newChat").value = "";
-  openChat(name);
-};
+// ---------- Incoming ----------
+function onAck(ack) {
+  const m = state.pending[ack.msg_id];
+  delete state.pending[ack.msg_id];
+  const stored = findMsg(ack.chat, ack.msg_id);
+  if (stored) stored.seq = ack.seq;
+  else if (m) addToChat(ack.chat, { ...m, seq: ack.seq });
+  advance(ack.chat, ack.seq);
+  save();
+  if (ack.chat === current) renderMessages();
+}
 
-function openChat(name) {
-  current = name;
-  $("chatTitle").textContent = name;
+function onDeliver(d) {
+  addToChat(d.chat, d);
+  const last = state.lastSeq[d.chat] || 0;
+  if (d.seq > last + 1) send({ type: "sync", last_seqs: state.lastSeq });  // a gap: ask for what's missing
+  advance(d.chat, d.seq);
+  save();
+  renderChatList();
+  if (d.chat === current) renderMessages();
+}
+
+function onSyncResp(resp) {
+  for (const d of resp.messages) {
+    addToChat(d.chat, d);
+    state.lastSeq[d.chat] = Math.max(state.lastSeq[d.chat] || 0, d.seq);  // sync is complete
+  }
+  save();
   renderChatList();
   renderMessages();
 }
 
-function addMessage(chatName, msg) {
-  if (!chats[chatName]) chats[chatName] = [];
-  chats[chatName].push(msg);
-  renderChatList();
-  if (chatName === current) renderMessages();
+// lastSeq only moves forward one step at a time, so we never skip a missing message
+function advance(chat, seq) {
+  if (seq === (state.lastSeq[chat] || 0) + 1) state.lastSeq[chat] = seq;
 }
 
-// Send
-$("sendForm").onsubmit = (event) => {
-  event.preventDefault();
-  const body = $("text").value.trim();
-  if (!body || !current || !ws || ws.readyState !== WebSocket.OPEN) return;
+function findMsg(chat, msgId) {
+  return (state.chats[chat] || []).find((m) => m.msg_id === msgId);
+}
 
-  const msg = { type: "msg", from: me, to: current, body: body };
-  ws.send(JsonProtocol.encode(msg));
-  addMessage(current, msg);
+function addToChat(chat, m) {
+  if (!state.chats[chat]) state.chats[chat] = [];
+  const existing = findMsg(chat, m.msg_id);
+  if (existing) {                               // already have it: NO DUPLICATES
+    if (existing.seq == null && m.seq != null) {
+      existing.seq = m.seq;                     // server has it, so it counts as ACKed
+      delete state.pending[m.msg_id];
+    }
+    return;
+  }
+  state.chats[chat].push(m);
+}
+
+// ---------- Outgoing ----------
+function wireMsg(m) {
+  // Only the fields the protocol defines go on the wire
+  return { type: "msg", msg_id: m.msg_id, from: me, to: m.to, ts: m.ts, body: m.body };
+}
+
+$("sendForm").onsubmit = (e) => {
+  e.preventDefault();
+  const body = $("text").value.trim();
+  if (!body || !current) return;
+  const m = {
+    msg_id: uuid(), from: me, to: otherPerson(current), chat: current,
+    ts: Date.now(), body: body, seq: null, sentAt: Date.now(),
+  };
+  state.pending[m.msg_id] = m;                    // keep until ACKed: NO LOSS
+  addToChat(current, m);
+  send(wireMsg(m));                               // if offline, it's sent on reconnect
+  save();
   $("text").value = "";
+  renderMessages();
 };
 
-// Draw the chat list and the active conversation
+// ---------- Chats ----------
+$("newChatBtn").onclick = () => {
+  const name = $("newChat").value.trim();
+  if (!name || name === me) return;
+  const key = dmKey(me, name);
+  if (!state.chats[key]) state.chats[key] = [];
+  $("newChat").value = "";
+  save();
+  openChat(key);
+};
+
+function openChat(key) {
+  current = key;
+  $("chatTitle").textContent = otherPerson(key);
+  renderChatList();
+  renderMessages();
+}
+
+// ---------- Drawing ----------
 function renderChatList() {
   $("chatList").innerHTML = "";
-  for (const name of Object.keys(chats)) {
+  for (const key of Object.keys(state.chats)) {
     const li = document.createElement("li");
-    li.textContent = name;
-    if (name === current) li.className = "active";
-    li.onclick = () => openChat(name);
+    li.textContent = otherPerson(key);
+    if (key === current) li.className = "active";
+    li.onclick = () => openChat(key);
     $("chatList").appendChild(li);
   }
 }
 
 function renderMessages() {
-  const messages = $("messages");
-  messages.innerHTML = "";
-  for (const msg of chats[current] || []) {
+  $("messages").innerHTML = "";
+  if (!current) return;
+  // Sort by seq; messages still waiting for an ACK (seq null) go last
+  const msgs = [...(state.chats[current] || [])].sort(
+    (a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity) || a.ts - b.ts
+  );
+  for (const m of msgs) {
     const div = document.createElement("div");
-    div.className = "msg" + (msg.from === me ? " mine" : "");
-    div.textContent = msg.body;
-    messages.appendChild(div);
+    div.className = "msg" + (m.from === me ? " mine" : "");
+    div.textContent = m.body + (m.seq == null ? "  🕓" : "");   // clock = not ACKed yet
+    $("messages").appendChild(div);
   }
-  messages.scrollTop = messages.scrollHeight;
+  $("messages").scrollTop = $("messages").scrollHeight;
 }
