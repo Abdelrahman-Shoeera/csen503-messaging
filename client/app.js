@@ -22,7 +22,7 @@ function connect() {
   ws.onopen = () => setStatus("online");
   ws.onclose = () => setStatus("offline");
   ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
+    const msg = JsonProtocol.decode(event.data);
     addMessage(msg.from, msg);
   };
 }
@@ -62,7 +62,7 @@ $("sendForm").onsubmit = (event) => {
   if (!body || !current || !ws || ws.readyState !== WebSocket.OPEN) return;
 
   const msg = { type: "msg", from: me, to: current, body: body };
-  ws.send(JSON.stringify(msg));
+  ws.send(JsonProtocol.encode(msg));
   addMessage(current, msg);
   $("text").value = "";
 };
