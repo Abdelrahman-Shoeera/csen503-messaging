@@ -88,3 +88,53 @@ def get_messages_since(chat_id: int, last_seq: int) -> list[dict]:
             "SELECT * FROM messages WHERE chat_id = ? AND seq > ? ORDER BY seq", (chat_id, last_seq)
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+
+        # ---------- Step 6: users and chats ----------
+
+def get_or_create_user(username: str) -> int:
+    """Return the user's id, creating the user if new.
+
+    pw_hash is left empty for now; registration (Step 8) fills it in.
+    """
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if row:
+            return row["id"]
+        cur = conn.execute("INSERT INTO users (username, pw_hash) VALUES (?, '')", (username,))
+        return cur.lastrowid
+
+
+def dm_key(user_a: str, user_b: str) -> str:
+    """Name of the direct chat between two users. Sorted, so a-b and b-a match."""
+    first, second = sorted([user_a, user_b])
+    return f"dm:{first}:{second}"
+
+
+def get_or_create_dm(user_a: str, user_b: str) -> tuple[int, str]:
+    """Return (chat_id, chat_name) of the direct chat between two users."""
+    name = dm_key(user_a, user_b)
+    a_id = get_or_create_user(user_a)
+    b_id = get_or_create_user(user_b)
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM chats WHERE name = ?", (name,)).fetchone()
+        if row:
+            return row["id"], name
+        chat_id = conn.execute("INSERT INTO chats (name, is_group) VALUES (?, 0)", (name,)).lastrowid
+        conn.execute("INSERT INTO members (chat_id, user_id) VALUES (?, ?)", (chat_id, a_id))
+        conn.execute("INSERT INTO members (chat_id, user_id) VALUES (?, ?)", (chat_id, b_id))
+        return chat_id, name
+
+
+def get_user_chats(username: str) -> list[dict]:
+    """All chats the user is a member of, as [{"id": ..., "name": ...}]."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT chats.id, chats.name FROM chats
+               JOIN members ON members.chat_id = chats.id
+               JOIN users ON users.id = members.user_id
+               WHERE users.username = ?""",
+            (username,),
+        ).fetchall()
+        return [dict(r) for r in rows]
