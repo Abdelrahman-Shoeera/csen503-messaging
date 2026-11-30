@@ -18,7 +18,8 @@ function checkFields(msg) {
   return msg;
 }
 
-const JsonProtocol = {
+const JsonProtocol = {  
+  binary: false,
   encode(msg) {
     return JSON.stringify(msg);
   },
