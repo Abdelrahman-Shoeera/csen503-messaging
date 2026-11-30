@@ -149,3 +149,52 @@ def get_user_chats(username: str) -> list[dict]:
             (username,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+        # ---------- Step 8: accounts and sessions ----------
+
+def get_user(username: str) -> dict | None:
+    """The user's row ({"id", "username", "pw_hash"}), or None."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        return dict(row) if row else None
+
+
+def is_registered(username: str) -> bool:
+    """True if the user exists AND has set a password."""
+    user = get_user(username)
+    return bool(user and user["pw_hash"])
+
+
+def create_account(username: str, pw_hash: str):
+    """Store a new account. Raises ValueError if the name is already registered.
+
+    A user row with an empty pw_hash can exist from before Step 8 (created when
+    someone messaged that name): registering simply sets the password.
+    """
+    with get_conn() as conn:
+        row = conn.execute("SELECT pw_hash FROM users WHERE username = ?", (username,)).fetchone()
+        if row and row["pw_hash"]:
+            raise ValueError("username already taken")
+        if row:
+            conn.execute("UPDATE users SET pw_hash = ? WHERE username = ?", (pw_hash, username))
+        else:
+            conn.execute("INSERT INTO users (username, pw_hash) VALUES (?, ?)", (username, pw_hash))
+
+
+def save_session(token: str, username: str):
+    with get_conn() as conn:
+        conn.execute("INSERT INTO sessions (token, username, created) VALUES (?, ?, ?)",
+                     (token, username, int(time.time())))
+
+
+def get_session_user(token: str) -> str | None:
+    """Which user a login token belongs to, or None if the token is unknown."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT username FROM sessions WHERE token = ?", (token,)).fetchone()
+        return row["username"] if row else None
+
+
+def delete_session(token: str):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
