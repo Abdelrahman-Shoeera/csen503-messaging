@@ -3,6 +3,7 @@
 Owner: Selim Ramzy
 """
 import sqlite3
+import time
 from contextlib import contextmanager
 
 DB_PATH = "chat.db"
@@ -16,7 +17,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS chats (
     id       INTEGER PRIMARY KEY,
     name     TEXT,
-    is_group INTEGER NOT NULL DEFAULT 0
+    is_group INTEGER NOT NULL DEFAULT 0,
+    title    TEXT
 );
 CREATE TABLE IF NOT EXISTS members (
     chat_id INTEGER REFERENCES chats(id),
@@ -31,6 +33,11 @@ CREATE TABLE IF NOT EXISTS messages (
     ts      INTEGER NOT NULL,
     body    TEXT NOT NULL,
     UNIQUE (chat_id, seq)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token    TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created  INTEGER NOT NULL
 );
 """
 
@@ -52,6 +59,10 @@ def init_db():
     """Create the tables if they don't exist yet."""
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        # An older chat.db (before Step 8) has no "title" column: add it
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(chats)")]
+        if "title" not in columns:
+            conn.execute("ALTER TABLE chats ADD COLUMN title TEXT")
 
 
 def create_chat(name: str, is_group: bool = False) -> int:
@@ -128,10 +139,10 @@ def get_or_create_dm(user_a: str, user_b: str) -> tuple[int, str]:
 
 
 def get_user_chats(username: str) -> list[dict]:
-    """All chats the user is a member of, as [{"id": ..., "name": ...}]."""
+    """All chats the user is a member of: [{"id", "name", "title", "is_group"}]."""
     with get_conn() as conn:
         rows = conn.execute(
-            """SELECT chats.id, chats.name FROM chats
+            """SELECT chats.id, chats.name, chats.title, chats.is_group FROM chats
                JOIN members ON members.chat_id = chats.id
                JOIN users ON users.id = members.user_id
                WHERE users.username = ?""",
