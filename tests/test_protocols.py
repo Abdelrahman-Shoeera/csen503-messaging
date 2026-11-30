@@ -56,4 +56,10 @@ assert rejects(J, '{"type": "msg", "to": "a"}')               # missing fields
 assert rejects(J, '{"type":"msg","msg_id":"test-1","to":"a","ts":1,"body":"x"}')  # not a UUID
 assert rejects(J, '{"type":"msg","msg_id":"%s","to":"a","ts":"now","body":"x"}' % MID)  # ts not int
 
+# My own test: the body length field lies (says 5 bytes more than the real body).
+# The decoder must notice the frame ends too early and reject it.
+n = len(EXAMPLES[0]["body"].encode())                          # real body size in bytes
+bad = good[:-n - 4] + (n + 5).to_bytes(4, "big") + good[-n:]   # swap in a fake length
+assert rejects(B, bad)
+
 print("All protocol tests passed")
