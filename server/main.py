@@ -1,6 +1,6 @@
-"""FastAPI app: WebSocket endpoint + serves the client web page.
+"""FastAPI app: WebSocket endpoints for both protocols + serves the client page.
 
-Owner: Abdelrahman Shoeera
+Owner: Abdelrahman Shoeera (two-protocol endpoints added by Seif Ehab)
 """
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
@@ -9,35 +9,53 @@ from server import db
 from server.connections import ConnectionManager
 from server.handlers import handle_msg, handle_sync
 from server.metrics import metrics
-from server.protocols.base import ProtocolError
+from server.protocols.base import Protocol, ProtocolError
+from server.protocols.binary_proto import BinaryProtocol
 from server.protocols.json_proto import JsonProtocol
 
 app = FastAPI()
 manager = ConnectionManager()
-proto = JsonProtocol()
 db.init_db()  # create the tables on startup if they don't exist
+
+
+async def run_session(ws: WebSocket, user: str, proto: Protocol):
+    """The loop for one connected phone. Same logic for both protocols."""
+    await manager.connect(user, ws, proto)
+    try:
+        while True:
+            # Binary phones send bytes frames, JSON phones send text frames
+            if proto.binary:
+                frame = await ws.receive_bytes()
+                metrics.record_in(len(frame))
+            else:
+                frame = await ws.receive_text()
+                metrics.record_in(len(frame.encode()))
+            try:
+                msg = proto.decode(frame)
+            except ProtocolError:
+                continue                          # ignore bad messages, keep the connection
+            if msg["type"] == "msg":
+                await handle_msg(user, msg, manager)
+            elif msg["type"] == "sync":
+                await handle_sync(user, msg, manager)
+    except WebSocketDisconnect:
+        pass                                      # phone left normally
+    except KeyError:
+        pass                                      # wrong frame kind (text on /ws/bin or bytes on /ws/json)
+    finally:
+        manager.disconnect(user, ws)              # always runs, even after an unexpected error
 
 
 @app.websocket("/ws/json")
 async def ws_json(ws: WebSocket, user: str):
-    """One of these runs for every connected phone."""
-    await manager.connect(user, ws)
-    try:
-        while True:
-            text = await ws.receive_text()        # wait for the next message
-            metrics.record_in(len(text.encode()))
-            try:
-                msg = proto.decode(text)
-            except ProtocolError:
-                continue                          # ignore bad messages, keep the connection
-            if msg["type"] == "msg":
-                await handle_msg(user, msg, manager, proto)
-            elif msg["type"] == "sync":
-                await handle_sync(user, msg, manager, proto)
-    except WebSocketDisconnect:
-        pass                                      # phone left normally
-    finally:
-        manager.disconnect(user, ws)              # always runs, even after an unexpected error
+    """P1: JSON text frames."""
+    await run_session(ws, user, JsonProtocol())
+
+
+@app.websocket("/ws/bin")
+async def ws_bin(ws: WebSocket, user: str):
+    """P2: our binary format."""
+    await run_session(ws, user, BinaryProtocol())
 
 
 @app.get("/metrics")
@@ -47,5 +65,5 @@ def get_metrics():
 
 
 # Serve client/index.html at http://<laptop-ip>:8000/
-# Must come AFTER the WebSocket route.
+# Must come AFTER the WebSocket routes.
 app.mount("/", StaticFiles(directory="client", html=True), name="client")
