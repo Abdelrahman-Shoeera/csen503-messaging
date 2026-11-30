@@ -1,11 +1,12 @@
-"""FastAPI app: WebSocket endpoints for both protocols + serves the client page.
+"""FastAPI app: WebSocket endpoints for both protocols, HTTP API, serves the client page.
 
 Owner: Abdelrahman Shoeera (two-protocol endpoints added by Seif Ehab)
 """
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
-from server import db
+from server import auth, db
+from server.api import router as api_router
 from server.connections import ConnectionManager
 from server.handlers import handle_msg, handle_sync
 from server.metrics import metrics
@@ -14,6 +15,7 @@ from server.protocols.binary_proto import BinaryProtocol
 from server.protocols.json_proto import JsonProtocol
 
 app = FastAPI()
+app.include_router(api_router)   # /api/register, /api/login, /api/chats, /api/groups ...
 manager = ConnectionManager()
 db.init_db()  # create the tables on startup if they don't exist
 
@@ -46,16 +48,28 @@ async def run_session(ws: WebSocket, user: str, proto: Protocol):
         manager.disconnect(user, ws)              # always runs, even after an unexpected error
 
 
+async def authenticate(ws: WebSocket, token: str) -> str | None:
+    """The username for this login token. Unknown token -> refuse the connection."""
+    user = auth.user_for_token(token)
+    if user is None:
+        await ws.close(code=4401)    # refused before the handshake completes
+    return user
+
+
 @app.websocket("/ws/json")
-async def ws_json(ws: WebSocket, user: str):
+async def ws_json(ws: WebSocket, token: str = ""):
     """P1: JSON text frames."""
-    await run_session(ws, user, JsonProtocol())
+    user = await authenticate(ws, token)
+    if user:
+        await run_session(ws, user, JsonProtocol())
 
 
 @app.websocket("/ws/bin")
-async def ws_bin(ws: WebSocket, user: str):
+async def ws_bin(ws: WebSocket, token: str = ""):
     """P2: our binary format."""
-    await run_session(ws, user, BinaryProtocol())
+    user = await authenticate(ws, token)
+    if user:
+        await run_session(ws, user, BinaryProtocol())
 
 
 @app.get("/metrics")
