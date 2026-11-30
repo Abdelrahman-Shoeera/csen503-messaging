@@ -1,15 +1,28 @@
 // Client-side encode/decode for our protocols. Owner: Seif Ehab
-const REQUIRED = ["type", "from", "to", "body"];
+
+// Fields every message type must have (same table as server/protocols/base.py)
+const REQUIRED = {
+  msg:       ["type", "msg_id", "to", "ts", "body"],
+  sync:      ["type", "last_seqs"],
+  ack:       ["type", "msg_id", "chat", "seq"],
+  deliver:   ["type", "msg_id", "from", "chat", "seq", "ts", "body"],
+  sync_resp: ["type", "messages"],
+};
+
+function checkFields(msg) {
+  const fields = REQUIRED[msg.type];
+  if (!fields) throw new Error("unknown message type: " + msg.type);
+  for (const f of fields) {
+    if (!(f in msg)) throw new Error("missing field: " + f);
+  }
+  return msg;
+}
 
 const JsonProtocol = {
   encode(msg) {
     return JSON.stringify(msg);
   },
   decode(text) {
-    const msg = JSON.parse(text);           // throws if not valid JSON
-    for (const field of REQUIRED) {
-      if (!(field in msg)) throw new Error("missing field: " + field);
-    }
-    return msg;
+    return checkFields(JSON.parse(text));   // JSON.parse throws if not valid JSON
   },
 };

@@ -30,3 +30,19 @@ assert [m["seq"] for m in later] == [4, 5]
 
 os.remove(db.DB_PATH)
 print("All DB tests passed")
+
+
+
+# ---------- Step 6 ----------
+db.DB_PATH = "test.db"
+db.init_db()
+assert db.dm_key("seif", "ali") == db.dm_key("ali", "seif") == "dm:ali:seif"
+cid, name = db.get_or_create_dm("seif", "ali")
+cid2, _ = db.get_or_create_dm("ali", "seif")
+assert cid == cid2, "same two people must get the same chat"
+assert db.get_or_create_user("ali") == db.get_or_create_user("ali")
+db.get_or_create_dm("ali", "selim")
+assert sorted(c["name"] for c in db.get_user_chats("ali")) == ["dm:ali:seif", "dm:ali:selim"]
+assert [c["name"] for c in db.get_user_chats("seif")] == ["dm:ali:seif"]
+os.remove(db.DB_PATH)
+print("Step 6 DB tests passed")
