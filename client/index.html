@@ -8,33 +8,47 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Screen 1: pick a username -->
+  <!-- Screen 1: log in or register -->
   <div id="login">
     <h1>Chat</h1>
-    <input id="username" placeholder="Your name" autocomplete="off">
+    <input id="username" placeholder="Username" autocomplete="username" autocapitalize="off">
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password">
     <label>Protocol
-    <select id="protoSelect">
-    <option value="json">P1: JSON</option>
-    <option value="bin">P2: Binary</option>
-    </select>
+      <select id="protoSelect">
+        <option value="json">P1: JSON</option>
+        <option value="bin">P2: Binary</option>
+      </select>
     </label>
-    <button id="joinBtn">Join</button>
+    <div class="row">
+      <button id="loginBtn">Log in</button>
+      <button id="registerBtn">Register</button>
+    </div>
+    <p id="loginError" class="error"></p>
   </div>
 
-  <!-- Screen 2: the chat app (hidden until you join) -->
+  <!-- Screen 2: the chat app (hidden until you log in) -->
   <div id="app" hidden>
     <header>
       <span id="me"></span>
       <span id="status">connecting...</span>
+      <button id="logoutBtn" class="small">Log out</button>
     </header>
 
-    <div id="newChatRow">
-      <input id="newChat" placeholder="Chat with (name)" autocomplete="off">
+    <div class="row">
+      <input id="newChat" placeholder="Chat with (username)" autocomplete="off" autocapitalize="off">
       <button id="newChatBtn">Start</button>
     </div>
+    <details id="groupBox">
+      <summary>New group</summary>
+      <input id="groupTitle" placeholder="Group name" autocomplete="off">
+      <input id="groupMembers" placeholder="Members, e.g. seif, selim" autocomplete="off" autocapitalize="off">
+      <button id="newGroupBtn">Create group</button>
+    </details>
+    <p id="appError" class="error"></p>
     <ul id="chatList"></ul>
 
     <h2 id="chatTitle">Pick a chat</h2>
+    <p id="chatMembers"></p>
     <div id="messages"></div>
 
     <form id="sendForm">
