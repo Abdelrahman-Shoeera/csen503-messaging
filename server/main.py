@@ -2,17 +2,19 @@
 
 Owner: Abdelrahman Shoeera
 """
-import json
+
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
 from server.connections import ConnectionManager
+from server.protocols.base import ProtocolError
+from server.protocols.json_proto import JsonProtocol
 from server.metrics import metrics
 
 app = FastAPI()
 manager = ConnectionManager()
-
+proto = JsonProtocol()
 
 @app.websocket("/ws/json")
 async def ws_json(ws: WebSocket, user: str):
@@ -23,12 +25,11 @@ async def ws_json(ws: WebSocket, user: str):
             text = await ws.receive_text()        # wait for the next message
             metrics.record_in(len(text.encode()))
             try:
-                msg = json.loads(text)
-                to = msg["to"]
-            except (ValueError, KeyError, TypeError):
-                continue                          # bad JSON or no "to": ignore it, keep the connection
+                msg = proto.decode(text)
+            except ProtocolError:
+                continue                          # bad message: ignore it, keep the connection
             msg["from"] = user                    # trust the socket, not the client
-            await manager.send_to(to, json.dumps(msg))
+            await manager.send_to(msg["to"], proto.encode(msg))
     except WebSocketDisconnect:
         pass                                      # phone left normally
     finally:
