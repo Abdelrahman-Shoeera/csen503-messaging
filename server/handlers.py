@@ -1,4 +1,4 @@
-"""What the server does with each message type (msg, sync).
+"""What the server does with each message type (msg, sync), for direct and group chats.
 
 This is where "no loss", "no duplication" and "sync after reconnect" happen.
 Handlers build plain dicts; manager.send_to encodes them in whichever
@@ -22,21 +22,38 @@ def deliver_frame(row: dict, chat: str) -> dict:
 
 
 async def handle_msg(user: str, msg: dict, manager):
-    """A phone sent a chat message.
+    """A phone sent a chat message, to a person ("seif") or a group ("group:5").
 
     1. Store it (the DB ignores a msg_id it has already seen -> no duplicates).
     2. ACK the sender with the seq number -> sender stops resending.
-    3. Push it to the recipient if online. If offline, they get it on sync.
+    3. Push it to every other member who is online. Offline members get it on sync.
     """
     to = msg["to"]
     if not to or to == user or not msg["body"].strip():
         return
-    chat_id, chat = db.get_or_create_dm(user, to)
-    seq = db.save_message(msg["msg_id"], chat_id, user, msg["body"], msg["ts"])
 
-    await manager.send_to(user, {"type": "ack", "msg_id": msg["msg_id"], "chat": chat, "seq": seq})
+    if to.startswith("group:"):
+        chat = db.get_chat(to)
+        if chat is None or not chat["is_group"]:
+            return
+        members = db.get_chat_members(chat["id"])
+        if user not in members:
+            return                                   # only members may post
+        chat_id, chat_name = chat["id"], chat["name"]
+        recipients = [m for m in members if m != user]
+    else:
+        if not db.is_registered(to):
+            return                                   # no such account
+        chat_id, chat_name = db.get_or_create_dm(user, to)
+        recipients = [to]
+
+    seq = db.save_message(msg["msg_id"], chat_id, user, msg["body"], msg["ts"])
+    await manager.send_to(user, {"type": "ack", "msg_id": msg["msg_id"], "chat": chat_name, "seq": seq})
+
     row = {"msg_id": msg["msg_id"], "sender": user, "seq": seq, "ts": msg["ts"], "body": msg["body"]}
-    await manager.send_to(to, deliver_frame(row, chat))
+    frame = deliver_frame(row, chat_name)
+    for member in recipients:                        # group fan-out: one copy per online member
+        await manager.send_to(member, frame)
 
 
 async def handle_sync(user: str, msg: dict, manager):
