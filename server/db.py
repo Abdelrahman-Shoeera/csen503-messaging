@@ -198,3 +198,41 @@ def get_session_user(token: str) -> str | None:
 def delete_session(token: str):
     with get_conn() as conn:
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+
+
+        # ---------- Step 8: group chats ----------
+
+def create_group(title: str, usernames: list[str]) -> tuple[int, str]:
+    """Create a group chat with these members. Returns (chat_id, chat_name).
+
+    The chat name is "group:<id>", so it can never clash with "dm:a:b".
+    """
+    ids = [get_or_create_user(u) for u in usernames]
+    with get_conn() as conn:
+        chat_id = conn.execute(
+            "INSERT INTO chats (name, is_group, title) VALUES ('', 1, ?)", (title,)
+        ).lastrowid
+        name = f"group:{chat_id}"
+        conn.execute("UPDATE chats SET name = ? WHERE id = ?", (name, chat_id))
+        for user_id in set(ids):
+            conn.execute("INSERT INTO members (chat_id, user_id) VALUES (?, ?)", (chat_id, user_id))
+        return chat_id, name
+
+
+def get_chat(name: str) -> dict | None:
+    """A chat by its name ("dm:a:b" or "group:5"): {"id", "name", "is_group", "title"}."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM chats WHERE name = ?", (name,)).fetchone()
+        return dict(row) if row else None
+
+
+def get_chat_members(chat_id: int) -> list[str]:
+    """Usernames of everyone in a chat, sorted."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT users.username FROM members
+               JOIN users ON users.id = members.user_id
+               WHERE members.chat_id = ? ORDER BY users.username""",
+            (chat_id,),
+        ).fetchall()
+        return [r["username"] for r in rows]
