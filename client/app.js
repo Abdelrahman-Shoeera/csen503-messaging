@@ -12,15 +12,18 @@ const MAX_BACKOFF_MS = 10000;
 
 let ws = null;
 let me = "";
-let protoName = "json";
-let PROTO = JsonProtocol;
+let token = "";                // login token from /api/login or /api/register
+let loggedOut = false;         // stops auto-reconnect after "Log out"
+let protoName = "json";        // "json" (P1) or "bin" (P2), chosen on the login screen
+let PROTO = JsonProtocol;      // the object that encodes/decodes for the chosen protocol
 let current = null;            // chat key we're looking at, e.g. "dm:ali:seif"
 let backoff = 1000;            // reconnect delay, doubles each failure
 let reconnectTimer = null;
 
 // ---------- Saved state (survives page reloads) ----------
-let state = { chats: {}, lastSeq: {}, pending: {} };
+let state = { chats: {}, lastSeq: {}, pending: {}, info: {} };
 //   chats:   chat key -> list of messages
+//   info:    chat key -> { title, is_group, members } from /api/chats
 //   lastSeq: chat key -> last seq number received in order
 //   pending: msg_id -> message waiting for an ACK
 
@@ -31,6 +34,7 @@ function load() {
   try {
     const saved = JSON.parse(localStorage.getItem("chat:" + me));
     if (saved) state = saved;
+    state.info = state.info || {};
   } catch (e) {}
 }
 
@@ -57,19 +61,73 @@ function otherPerson(chatKey) {
   return a === me ? b : a;
 }
 
+function isGroup(chatKey) { return chatKey.startsWith("group:"); }
+
+function chatTitle(chatKey) {
+  if (isGroup(chatKey)) return "👥 " + (state.info[chatKey]?.title || "Group");
+  return otherPerson(chatKey);
+}
+
+// Where a message in this chat is sent: the group's key, or the other person's name
+function recipient(chatKey) { return isGroup(chatKey) ? chatKey : otherPerson(chatKey); }
+
+// ---------- HTTP API (login, chats, groups) ----------
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token) { logout(); throw new Error("Session expired, log in again"); }
+  if (!res.ok) throw new Error(data.detail || "Request failed");
+  return data;
+}
+
+// Ask the server which chats I'm in (titles + members), e.g. a group someone added me to
+async function refreshChats() {
+  try {
+    for (const c of await api("/api/chats")) {
+      state.info[c.chat] = { title: c.title, is_group: c.is_group, members: c.members };
+      if (!state.chats[c.chat]) state.chats[c.chat] = [];
+    }
+    save();
+    renderChatList();
+    if (current) renderHeader();
+  } catch (e) {}
+}
+
 function setStatus(text) { $("status").textContent = text; }
 
-// ---------- Join ----------
-$("joinBtn").onclick = () => {
-  me = $("username").value.trim();
-  if (!me) return;
-  protoName = $("protoSelect").value;
+// ---------- Log in / register ----------
+async function doAuth(path) {
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  $("loginError").textContent = "";
   try {
-    sessionStorage.setItem("chat:me", me);
-    sessionStorage.setItem("chat:proto", protoName);
-  } catch (e) {}
-  start();
-};
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed");
+    me = data.username;
+    token = data.token;
+    protoName = $("protoSelect").value;
+    try {
+      sessionStorage.setItem("chat:me", me);              // per tab, survives reload
+      sessionStorage.setItem("chat:token", token);
+      sessionStorage.setItem("chat:proto", protoName);
+    } catch (e) {}
+    start();
+  } catch (e) {
+    $("loginError").textContent = e.message;
+  }
+}
+
+$("loginBtn").onclick = () => doAuth("/api/login");
+$("registerBtn").onclick = () => doAuth("/api/register");
 
 function start() {
   PROTO = protoName === "bin" ? BinaryProtocol : JsonProtocol;
@@ -78,14 +136,25 @@ function start() {
   $("app").hidden = false;
   $("me").textContent = `${me} (${protoName === "bin" ? "Binary" : "JSON"})`;
   renderChatList();
+  refreshChats();
   connect();
 }
 
-// Auto-join after a page reload
+function logout() {
+  loggedOut = true;
+  fetch("/api/logout", { method: "POST", headers: { Authorization: "Bearer " + token } }).catch(() => {});
+  try { sessionStorage.clear(); } catch (e) {}
+  if (ws) ws.close();
+  location.reload();
+}
+$("logoutBtn").onclick = logout;
+
+// Auto-login after a page reload
 try {
-  const saved = sessionStorage.getItem("chat:me");
-    if (saved) {
-    me = saved;
+  const savedToken = sessionStorage.getItem("chat:token");
+  if (savedToken) {
+    token = savedToken;
+    me = sessionStorage.getItem("chat:me");
     protoName = sessionStorage.getItem("chat:proto") || "json";
     start();
   }
@@ -94,11 +163,12 @@ try {
 // ---------- Connection + reconnect ----------
 function connect() {
   clearTimeout(reconnectTimer);
+  if (loggedOut) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
   setStatus("connecting...");
-  ws = new WebSocket(`ws://${location.host}/ws/${protoName}?user=${encodeURIComponent(me)}`);
-  ws.binaryType = "arraybuffer";
+  ws = new WebSocket(`ws://${location.host}/ws/${protoName}?token=${encodeURIComponent(token)}`);
+  ws.binaryType = "arraybuffer";   // binary frames arrive as ArrayBuffer, not Blob
 
   ws.onopen = () => {
     setStatus("online");
@@ -109,6 +179,7 @@ function connect() {
   };
 
   ws.onclose = () => {
+    if (loggedOut) return;
     setStatus("offline - reconnecting...");
     reconnectTimer = setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);   // 1s, 2s, 4s, 8s, 10s, 10s...
@@ -125,9 +196,9 @@ function connect() {
 
 // Phones kill sockets in background tabs: reconnect as soon as we're visible / online again
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && me) connect();
+  if (document.visibilityState === "visible" && token) connect();
 });
-window.addEventListener("online", () => { if (me) connect(); });
+window.addEventListener("online", () => { if (token) connect(); });
 
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -158,6 +229,7 @@ function onAck(ack) {
 }
 
 function onDeliver(d) {
+  if (!state.info[d.chat] && isGroup(d.chat)) refreshChats();   // a group I was just added to
   addToChat(d.chat, d);
   const last = state.lastSeq[d.chat] || 0;
   if (d.seq > last + 1) send({ type: "sync", last_seqs: state.lastSeq });  // a gap: ask for what's missing
@@ -168,6 +240,7 @@ function onDeliver(d) {
 }
 
 function onSyncResp(resp) {
+  if (resp.messages.some((d) => !state.info[d.chat] && isGroup(d.chat))) refreshChats();
   for (const d of resp.messages) {
     addToChat(d.chat, d);
     state.lastSeq[d.chat] = Math.max(state.lastSeq[d.chat] || 0, d.seq);  // sync is complete
@@ -210,7 +283,7 @@ $("sendForm").onsubmit = (e) => {
   const body = $("text").value.trim();
   if (!body || !current) return;
   const m = {
-    msg_id: uuid(), from: me, to: otherPerson(current), chat: current,
+    msg_id: uuid(), from: me, to: recipient(current), chat: current,
     ts: Date.now(), body: body, seq: null, sentAt: Date.now(),
   };
   state.pending[m.msg_id] = m;                    // keep until ACKed: NO LOSS
@@ -222,9 +295,16 @@ $("sendForm").onsubmit = (e) => {
 };
 
 // ---------- Chats ----------
-$("newChatBtn").onclick = () => {
+function showError(text) { $("appError").textContent = text; }
+
+$("newChatBtn").onclick = async () => {
   const name = $("newChat").value.trim();
+  showError("");
   if (!name || name === me) return;
+  try {
+    const { exists } = await api("/api/users/" + encodeURIComponent(name));
+    if (!exists) return showError(`No user called "${name}"`);
+  } catch (e) { return showError(e.message); }
   const key = dmKey(me, name);
   if (!state.chats[key]) state.chats[key] = [];
   $("newChat").value = "";
@@ -232,9 +312,25 @@ $("newChatBtn").onclick = () => {
   openChat(key);
 };
 
+$("newGroupBtn").onclick = async () => {
+  showError("");
+  const title = $("groupTitle").value.trim();
+  const members = $("groupMembers").value.split(",").map((m) => m.trim()).filter(Boolean);
+  try {
+    const g = await api("/api/groups", { title, members });
+    state.info[g.chat] = { title: g.title, is_group: true, members: g.members };
+    state.chats[g.chat] = state.chats[g.chat] || [];
+    $("groupTitle").value = "";
+    $("groupMembers").value = "";
+    $("groupBox").open = false;
+    save();
+    openChat(g.chat);
+  } catch (e) { showError(e.message); }
+};
+
 function openChat(key) {
   current = key;
-  $("chatTitle").textContent = otherPerson(key);
+  renderHeader();
   renderChatList();
   renderMessages();
 }
@@ -244,11 +340,17 @@ function renderChatList() {
   $("chatList").innerHTML = "";
   for (const key of Object.keys(state.chats)) {
     const li = document.createElement("li");
-    li.textContent = otherPerson(key);
+    li.textContent = chatTitle(key);
     if (key === current) li.className = "active";
     li.onclick = () => openChat(key);
     $("chatList").appendChild(li);
   }
+}
+
+function renderHeader() {
+  $("chatTitle").textContent = chatTitle(current);
+  const info = state.info[current];
+  $("chatMembers").textContent = isGroup(current) && info ? "Members: " + info.members.join(", ") : "";
 }
 
 function renderMessages() {
@@ -261,7 +363,13 @@ function renderMessages() {
   for (const m of msgs) {
     const div = document.createElement("div");
     div.className = "msg" + (m.from === me ? " mine" : "");
-    div.textContent = m.body + (m.seq == null ? "  🕓" : "");   // clock = not ACKed yet
+    if (isGroup(current) && m.from !== me) {             // in groups, show who wrote it
+      const who = document.createElement("span");
+      who.className = "who";
+      who.textContent = m.from;
+      div.appendChild(who);
+    }
+    div.appendChild(document.createTextNode(m.body + (m.seq == null ? "  🕓" : "")));  // clock = not ACKed yet
     $("messages").appendChild(div);
   }
   $("messages").scrollTop = $("messages").scrollHeight;
