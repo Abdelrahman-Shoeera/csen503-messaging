@@ -23,7 +23,11 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 <!-- ============ ALY ============ -->
 ## 5. Client (phone web page)
 
-- (Aly writes section 5)
+- Plain HTML/CSS/JavaScript, mobile-first (16px inputs so iPhones don't zoom); no framework or app install.
+- Screens: login/register with protocol picker; chat list with a separate log per person and per group (👥); group messages show the sender's name; 🕓 until acked.
+- **Reconnect without refresh:** backoff 1, 2, 4, 8, 10 s; also reconnects the moment the tab becomes visible or Wi-Fi returns (mobile browsers kill background sockets), then syncs and resends.
+- **State:** chats, last seq and pending messages saved per user in `localStorage` (survive reload); the login token in `sessionStorage` (per tab).
+- **Safety:** messages are inserted with `textContent`, never as HTML; UUIDs come from `crypto.getRandomValues` because `randomUUID` needs https.
 
 <!-- ============ SELIM ============ -->
 ## 6. Extra features
