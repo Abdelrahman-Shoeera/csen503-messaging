@@ -1,0 +1,14 @@
+/* Print style for the 3-page report. Used by the VS Code "Markdown PDF" extension. */
+body { font-family: "Segoe UI", Arial, sans-serif; font-size: 11pt; line-height: 1.3; color: #191919; }
+h1 { font-size: 15pt; margin: 0 0 2pt; border: none; }
+h2 { font-size: 12pt; margin: 9pt 0 3pt; border-bottom: 1px solid #ccc; padding-bottom: 1pt; }
+h3 { font-size: 11pt; margin: 6pt 0 2pt; }
+p { margin: 2pt 0; }
+ul { margin: 2pt 0; padding-left: 16pt; }
+li { margin: 1pt 0; }
+code { font-family: Consolas, "Courier New", monospace; font-size: 9.5pt; }
+pre { margin: 3pt 0; padding: 4pt 6pt; background: #f4f4f4; }
+pre code { font-size: 9pt; }
+table { border-collapse: collapse; margin: 3pt 0; font-size: 10pt; }
+th, td { border: 1px solid #bbb; padding: 1pt 5pt; text-align: left; }
+img { max-width: 100%; }

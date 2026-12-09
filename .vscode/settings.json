@@ -1,0 +1,11 @@
+{
+  "markdown-pdf.styles": ["docs/report.css"],
+  "markdown-pdf.includeDefaultStyles": false,
+  "markdown-pdf.format": "A4",
+  "markdown-pdf.margin.top": "14mm",
+  "markdown-pdf.margin.bottom": "14mm",
+  "markdown-pdf.margin.left": "14mm",
+  "markdown-pdf.margin.right": "14mm",
+  "markdown-pdf.displayHeaderFooter": false,
+  "markdown-pdf.outputDirectory": "docs"
+}
