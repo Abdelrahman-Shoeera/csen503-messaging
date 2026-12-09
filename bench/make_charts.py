@@ -108,7 +108,8 @@ def chart_scaling():
         ax.annotate(f"{ys[-1]:.1f} ms", (xs[-1], ys[-1]), xytext=(6, 0),
                     textcoords="offset points", va="center", fontsize=8, color=INK)
     ax.set_xticks(xs)
-    ax.set_xlabel("Clients connected at once (each sending ~2 msg/s, JSON/binary mix)")
+    rate = float(rows[0]["offered_msgs_per_s"]) / int(rows[0]["clients"])
+    ax.set_xlabel(f"Clients connected at once (each sending {rate:g} msg/s, JSON/binary mix)")
     ax.set_ylabel("Delivery latency (ms)")
     lost = sum(int(r["lost"]) for r in rows)
     dup = sum(int(r["duplicates"]) for r in rows)
