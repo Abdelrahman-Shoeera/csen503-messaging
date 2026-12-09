@@ -9,6 +9,9 @@ We record:
   - delivery latency (mean, p95) under load
   - throughput (messages delivered per second)
   - lost and duplicated messages (must both be 0)
+Under heavy overload a connection can drop (keep-alive timeout). Like a real phone,
+we then reconnect and sync: a message only counts as LOST if it never arrived live
+AND is not in the synced history either.
 
     python -m bench.load_test                       # realistic: 2 msg/s per client
     python -m bench.load_test --rate 50             # stress: find the server's limit
@@ -30,6 +33,7 @@ async def run_once(n_clients: int, per_client: int, rate: float) -> dict:
                for i, (n, t) in enumerate(zip(names, tokens))]
 
     sent_at: dict[str, float] = {}
+    recipient: dict[str, str] = {}
     first_arrival: dict[str, float] = {}
     arrivals = Counter()
 
@@ -45,18 +49,34 @@ async def run_once(n_clients: int, per_client: int, rate: float) -> dict:
         for k in range(per_client):
             msg_id, t, _ = await client.send(partner, f"load {k}")
             sent_at[msg_id] = t
+            recipient[msg_id] = partner
             await asyncio.sleep(random.uniform(0.5, 1.5) / rate)   # average gap = 1/rate
 
     start = time.perf_counter()
     await asyncio.gather(*(chat(c, names[i ^ 1]) for i, c in enumerate(clients)))
 
-    # wait for the last deliveries (up to 10 s)
-    deadline = time.perf_counter() + 10
-    while len(first_arrival) < len(sent_at) and time.perf_counter() < deadline:
+    # Wait for the last deliveries. Keep waiting as long as messages are still
+    # arriving (the server may be behind under heavy load). Only if NOTHING new
+    # arrives for 5 s do we stop: whatever is missing then is really lost.
+    last_count, last_progress = -1, time.perf_counter()
+    while len(first_arrival) < len(sent_at):
+        if len(first_arrival) != last_count:
+            last_count, last_progress = len(first_arrival), time.perf_counter()
+        elif time.perf_counter() - last_progress > 5:
+            break
         await asyncio.sleep(0.05)
     end = max(first_arrival.values(), default=start)
 
     await asyncio.gather(*(c.close() for c in clients))
+
+    # Messages that never arrived live: reconnect each affected user and sync.
+    missing = set(sent_at) - set(first_arrival)
+    recovered = set()
+    for name in sorted({recipient[m] for m in missing}):
+        phone = BenchClient(name, tokens[names.index(name)], "json")
+        await phone.connect()
+        recovered |= {m["msg_id"] for m in await phone.sync()} & missing
+        await phone.close()
 
     latencies = [(first_arrival[m] - sent_at[m]) * 1000 for m in sent_at if m in first_arrival]
     stats = summarize(latencies)
@@ -64,8 +84,9 @@ async def run_once(n_clients: int, per_client: int, rate: float) -> dict:
         "clients": n_clients,
         "offered_msgs_per_s": round(n_clients * rate, 1),
         "messages_sent": len(sent_at),
-        "delivered": len(first_arrival),
-        "lost": len(sent_at) - len(first_arrival),
+        "delivered_live": len(first_arrival),
+        "recovered_by_sync": len(recovered),
+        "lost": len(missing - recovered),
         "duplicates": sum(c - 1 for c in arrivals.values() if c > 1),
         "throughput_msgs_per_s": round(len(first_arrival) / (end - start), 1),
         "mean_ms": stats["mean_ms"],
@@ -81,7 +102,8 @@ async def main(client_counts: list[int], per_client: int, rate: float, out: str)
             n += 1                                   # clients come in pairs
         row = await run_once(n, per_client, rate)
         rows.append(row)
-        print(f"{row['clients']:>4} clients  sent {row['messages_sent']:>5}  lost {row['lost']}  "
+        print(f"{row['clients']:>4} clients  sent {row['messages_sent']:>5}  "
+              f"synced {row['recovered_by_sync']}  lost {row['lost']}  "
               f"dup {row['duplicates']}  {row['throughput_msgs_per_s']:>7.1f} msg/s  "
               f"mean {row['mean_ms']:>7.2f} ms  p95 {row['p95_ms']:>7.2f} ms")
     write_csv(out, rows)

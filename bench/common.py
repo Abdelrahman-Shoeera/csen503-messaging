@@ -78,6 +78,7 @@ class BenchClient:
         self.ws = None
         self.reader_task = None
         self.ack_waiters: dict[str, asyncio.Future] = {}
+        self.sync_waiter: asyncio.Future | None = None
         self.on_deliver = None          # callback(msg, receive_time)
 
     async def connect(self):
@@ -96,9 +97,12 @@ class BenchClient:
                         waiter.set_result(now)
                 elif msg["type"] == "deliver" and self.on_deliver:
                     self.on_deliver(msg, now)
+                elif msg["type"] == "sync_resp" and self.sync_waiter and not self.sync_waiter.done():
+                    self.sync_waiter.set_result(msg["messages"])
         except websockets.ConnectionClosed:
             pass
 
+        
     async def send(self, to: str, body: str) -> tuple[str, float, asyncio.Future]:
         """Send one chat message. Returns (msg_id, send_time, future resolving at ack time)."""
         msg_id = str(uuid.uuid4())
@@ -110,6 +114,13 @@ class BenchClient:
         await self.ws.send(frame)
         return msg_id, sent_at, waiter
 
+    async def sync(self) -> list[dict]:
+        """Ask for the full history, like a phone that just reconnected."""
+        self.sync_waiter = asyncio.get_running_loop().create_future()
+        await self.ws.send(self.proto.encode({"type": "sync", "last_seqs": {}}))
+        return await asyncio.wait_for(self.sync_waiter, 30)
+
+    
     async def close(self):
         if self.ws:
             await self.ws.close()
