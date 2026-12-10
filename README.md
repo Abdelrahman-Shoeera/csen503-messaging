@@ -21,12 +21,31 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 <!-- ============ SEIF ============ -->
 ## 3. Application layer: two protocols
 
-- (Seif writes section 3)
+- Both protocols carry the same messages; only the bytes on the wire differ. Endpoints `/ws/json` (P1) and `/ws/bin` (P2); the user picks one at login.
 
+| Type | Direction | Fields |
+|---|---|---|
+| `msg` | phone → server | msg_id, to, ts, body |
+| `ack` | server → sender | msg_id, chat, seq |
+| `deliver` | server → receiver | msg_id, from, chat, seq, ts, body |
+| `sync` | phone → server | last_seqs (last seq per chat) |
+| `sync_resp` | server → phone | messages (list of deliver) |
+
+- **P1 JSON** (text frames): `{"type":"msg","msg_id":"3f2a…","to":"seif","ts":1764500000123,"body":"hi"}`. Readable and easy to debug, but repeats every field name.
+- **P2 binary** (binary frames, big-endian, UTF-8 text): a 30-byte header, then length-prefixed fields.
+
+| Bytes | 1 | 1 | 16 | 4 | 8 | 2 + n | 2 + n | 4 + n |
+|---|---|---|---|---|---|---|---|---|
+| Field | version | type | msg_id (raw UUID) | seq | ts (ms) | from | to / chat | body |
+
+- P2 body by type: text for msg/deliver; `sync` = count + (name, seq) pairs; `sync_resp` = count + full deliver frames, each with its length in front.
+- **Validation (both):** known type, required fields, field types and ranges, msg_id must be a UUID. Invalid frames are ignored; the connection stays open.
+- **Mixing:** the server decodes to one internal format and encodes for each receiver, so JSON and binary phones chat with each other, also in groups.
 ## 4. Reliability: no loss, no duplicates, sync
 
-- (Seif writes section 4)
-
+- **No loss:** the phone gives each message a UUID `msg_id` and keeps it as pending (🕓) until the `ack`; it resends after 3 s and after reconnecting. The server saves to the database *before* acking.
+- **No duplicates:** `msg_id` is the primary key, so a resend is not stored twice and gets the same `seq`; phones ignore any `msg_id` they already have.
+- **Ordering + sync:** the server numbers messages per chat (`seq`). Phones store the last seq per chat and, on every (re)connect, send `sync`; the server returns everything newer. A gap in seq also triggers a sync.
 <!-- ============ ALY ============ -->
 ## 5. Client (phone web page)
 
