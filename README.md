@@ -41,11 +41,13 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 - P2 body by type: text for msg/deliver; `sync` = count + (name, seq) pairs; `sync_resp` = count + full deliver frames, each with its length in front.
 - **Validation (both):** known type, required fields, field types and ranges, msg_id must be a UUID. Invalid frames are ignored; the connection stays open.
 - **Mixing:** the server decodes to one internal format and encodes for each receiver, so JSON and binary phones chat with each other, also in groups.
+  
 ## 4. Reliability: no loss, no duplicates, sync
 
 - **No loss:** the phone gives each message a UUID `msg_id` and keeps it as pending (🕓) until the `ack`; it resends after 3 s and after reconnecting. The server saves to the database *before* acking.
 - **No duplicates:** `msg_id` is the primary key, so a resend is not stored twice and gets the same `seq`; phones ignore any `msg_id` they already have.
 - **Ordering + sync:** the server numbers messages per chat (`seq`). Phones store the last seq per chat and, on every (re)connect, send `sync`; the server returns everything newer. A gap in seq also triggers a sync.
+
 <!-- ============ ALY ============ -->
 ## 5. Client (phone web page)
 
