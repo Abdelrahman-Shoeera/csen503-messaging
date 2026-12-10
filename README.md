@@ -34,11 +34,15 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 
 ### 6.1 Registration and persistent storage
 
-- (Selim writes section 6.1)
+- **Accounts:** username 3–20 letters/digits/_ (no `:` so chat names stay valid), password ≥ 4 characters.
+- **Passwords:** never stored. PBKDF2-SHA256, 200,000 rounds, random 16-byte salt per user; constant-time comparison; the same error for unknown user and wrong password.
+- **Tokens:** `secrets.token_urlsafe(32)`, stored in the `sessions` table, so phones stay logged in after a server restart; logout deletes the token.
+- **SQLite tables:** users, chats, members, messages (`msg_id` primary key, unique `(chat_id, seq)`), sessions. Logging in on any device returns all chats and the full history.
 
 ### 6.2 Group chat
 
-- (Selim writes section 6.2)
+- A group is a chat with `is_group = 1`, a title, the name `group:<id>` and 3+ registered members.
+- Sending to `group:<id>`: the server checks membership, stores once, acks once, then delivers one copy to every other online member, each in that member's protocol. Offline members catch up with the normal sync. No protocol changes were needed.
 
 ## 7. Performance
 
@@ -46,7 +50,8 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 - (Abdelrahman writes section 7: method, metrics 1 and 2)
 
 <!-- SELIM -->
-- (Selim writes section 7: metrics 3 and 4)
+- **Metric 3, P1 vs P2:** binary is 33–64% smaller (no field names; the UUID takes 16 bytes instead of 36 characters). Encode + decode takes ~22–24 µs in both, so binary saves bandwidth, not CPU, in Python.
+- **Metric 4, groups (extra feature):** with 20 members, the last member gets the message only ~3 ms after the first; the time is dominated by the database write, not the fan-out.
 
 <p><img src="docs/charts/scaling.png" width="49%"> <img src="docs/charts/protocol_sizes.png" width="49%"><br>
 <img src="docs/charts/latency.png" width="49%"> <img src="docs/charts/groups.png" width="49%"></p>
