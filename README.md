@@ -5,11 +5,18 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 <!-- ============ ABDELRAHMAN ============ -->
 ## 1. Architecture
 
-- (Abdelrahman writes section 1)
+-- Client–server. One laptop runs the server (Python, FastAPI + Uvicorn, SQLite); each phone is a client that opens a mobile web page served by the same laptop.
+- Layers: phone hotspot Wi-Fi (link) → IP → TCP → WebSocket → our protocols **P1 (JSON)** or **P2 (binary)** → chat logic.
+- Code: `server/` (main, connections, handlers, protocols, db, auth, api, metrics), `client/` (index.html, app.js, protocol.js), `bench/`, `tests/`.
 
 ## 2. Network and transport layers
 
-- (Abdelrahman writes section 2)
+- - **Network:** all devices join one phone hotspot (`172.20.10.0/28`); campus Wi-Fi can block devices from reaching each other. The server binds `0.0.0.0:8000` so other devices can connect; port 8000 is allowed in the firewall.
+- **Transport:** one WebSocket (over TCP) per phone. It stays open both ways, so the server can push messages instantly; TCP keeps bytes ordered and complete while the connection is alive.
+- **Many clients:** an asyncio event loop runs one receive loop per phone; `ConnectionManager` maps each username to its socket and protocol.
+- **Graceful close:** cleanup runs in `finally`. A user is only removed if the closing socket is still their current one, so a phone that reconnected is not kicked out by its old dead socket. A failed send drops only that user.
+- **HTTP API:** `/api/register`, `/login`, `/logout`, `/users/{name}`, `/chats`, `/groups`, with `Authorization: Bearer <token>`. WebSockets open with `?token=`; an unknown token is refused before the handshake.
+- **Live metrics:** `/metrics` returns active connections, totals and msgs/s + bytes/s over a 10 s sliding window; `metrics.html` refreshes it every second.
 
 <!-- ============ SEIF ============ -->
 ## 3. Application layer: two protocols
@@ -47,7 +54,10 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 ## 7. Performance
 
 <!-- ABDELRAHMAN -->
-- (Abdelrahman writes section 7: method, metrics 1 and 2)
+- **Method:** scripts in `bench/` log in and use real WebSockets. Sender and receiver run in one process, so one clock times both ends. Measured on a Windows laptop over localhost; p95 = 95% of messages were faster.
+- **Metric 1, latency:** one message at a time takes ~18 ms for both JSON and binary. Almost all of it is SQLite: each message triggers several database commits that wait for the disk.
+- **Metric 2, scalability:** 10 → 200 phones, each sending a message every ~5 s: 1,750 messages, **0 lost, 0 duplicated**; mean latency rose from 106 ms to 343 ms.
+- **Bottleneck:** the laptop handles ~45 msg/s. Beyond that messages queue (50 phones at 2 msg/s: ~1 s) but are still never lost: late ones are recovered by sync after reconnecting. SQLite WAL mode was slower (~40 ms) because the cost is opening connections, not syncing; the fix would be one long-lived connection.
 
 <!-- SELIM -->
 - **Metric 3, P1 vs P2:** binary is 33–64% smaller (no field names; the UUID takes 16 bytes instead of 36 characters). Encode + decode takes ~22–24 µs in both, so binary saves bandwidth, not CPU, in Python.
@@ -59,4 +69,8 @@ Team: Abdelrahman Shoeera · Seif Ehab · Aly Hassouna · Selim Ramzy
 <!-- ABDELRAHMAN -->
 ## 8. How to run
 
-- (Abdelrahman writes section 8)
+- ```
+python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
+uvicorn server.main:app --host 0.0.0.0 --port 8000
+```
+Phones on the same hotspot open `http://<laptop-IP>:8000`; the live dashboard is at `/metrics.html`. Tests: `python -m tests.test_db`, `test_auth`, `test_protocols`. Benchmarks: see `bench/README.md`.
